@@ -1,0 +1,1428 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInWithCustomToken, 
+  signInAnonymously, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  collection, 
+  onSnapshot,
+  deleteDoc
+} from 'firebase/firestore';
+import { 
+  Utensils, 
+  MessageSquare, 
+  ThumbsUp, 
+  ThumbsDown,
+  Camera, 
+  ArrowLeft,
+  ChevronRight,
+  ChevronLeft,
+  Sparkles,
+  AlertCircle,
+  RefreshCw,
+  Search,
+  AlertTriangle,
+  User,
+  Settings,
+  ShieldCheck,
+  CheckCircle2,
+  Clock,
+  Edit3,
+  School,
+  Building,
+  Send,
+  Upload,
+  Image as ImageIcon
+} from 'lucide-react';
+
+// Firebase 설정 및 초기화
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : { apiKey: "", authDomain: "", projectId: "" };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'smart-campus-app';
+
+export default function App() {
+  // 인증 및 사용자 상태
+  const [user, setUser] = useState(null);
+
+  // 현재 페이지 상태 ('home' | 'meal' | 'fortune' | 'lost' | 'voice')
+  const [currentView, setCurrentView] = useState('home');
+
+  // 학생/선생님 프로필 상태
+  const [student, setStudent] = useState({
+    name: '학생',
+    grade: '2',
+    classNum: '3',
+    schoolName: '매성중학교',
+    officeCode: 'Q10', // 전라남도교육청
+    schoolCode: '8490088', // 표준학교코드
+    schoolKind: '중학교',
+    isTeacher: false
+  });
+
+  // 모달 상태
+  const [isProfileModalOpen, setIsHistoryProfileModalOpen] = useState(false);
+
+  // 프로필 편집 임시 입력 상태
+  const [editName, setEditName] = useState(student.name);
+  const [editGrade, setEditGrade] = useState(student.grade);
+  const [editClassNum, setEditClassNum] = useState(student.classNum);
+
+  // ----------------------------------------------------
+  // 전국 학교 검색 상태
+  // ----------------------------------------------------
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchSearchResults] = useState([]);
+  const [isSearchingSchool, setIsSearchingSchool] = useState(false);
+  const [searchError, setSearchError] = useState('');
+
+  // 오늘 날짜 계산 (YYYY-MM-DD)
+  const todayObj = new Date();
+  const formatDateString = (d) => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const todayIsoStr = formatDateString(todayObj);
+
+  // 1. Firebase Auth 초기화
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth initialization error:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setUser);
+    return () => unsubscribe();
+  }, []);
+
+  // 2. 클라우드 Firestore 데이터 동기화 (계정 Key: 학교명_학년_반_이름)
+  const accountKey = `${student.schoolName}_${student.grade}학년_${student.classNum}반_${student.name}`;
+
+  // 클라우드 데이터 불러오기
+  useEffect(() => {
+    if (!user) return;
+
+    // 운세 마지막 생성일 불러오기
+    const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', accountKey);
+    getDoc(userDocRef).then((snapshot) => {
+      if (snapshot.exists()) {
+        const data = snapshot.data();
+        if (data.lastFortuneDate) {
+          setLastFortuneDate(data.lastFortuneDate);
+        }
+      } else {
+        setDoc(userDocRef, {
+          accountKey,
+          name: student.name,
+          grade: student.grade,
+          classNum: student.classNum,
+          schoolName: student.schoolName,
+          lastFortuneDate: '',
+          updatedAt: new Date().toISOString()
+        });
+      }
+    }).catch(err => console.error("Firestore user fetch error:", err));
+
+    // 익명 건의소 전체 공유 데이터 수신
+    const voiceColRef = collection(db, 'artifacts', appId, 'public', 'data', 'voices');
+    const unsubscribeVoices = onSnapshot(voiceColRef, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      setVoices(list);
+    }, (error) => console.error("Voices error:", error));
+
+    return () => unsubscribeVoices();
+  }, [user, accountKey]);
+
+  // 프로필 저장 및 선생님 계정 판별 (반 번호 99 또는 0 입력시 선생님 계정)
+  const handleSaveProfile = (e) => {
+    e.preventDefault();
+    const isTeacherMode = editClassNum === '99' || editClassNum === '0' || editClassNum === '선생님';
+
+    const updatedStudent = {
+      ...student,
+      name: editName.trim() || '학생',
+      grade: editGrade,
+      classNum: isTeacherMode ? '선생님' : editClassNum,
+      isTeacher: isTeacherMode
+    };
+
+    setStudent(updatedStudent);
+    setIsHistoryProfileModalOpen(false);
+
+    if (isTeacherMode) {
+      alert("👨‍🏫 [선생님 전용 관리자 모드]로 접속했습니다! 건의사항 처리 상태를 관리할 수 있습니다.");
+    } else {
+      alert(`✅ 프로필이 저장되었습니다. (${updatedStudent.schoolName} ${updatedStudent.grade}학년 ${updatedStudent.classNum}반 ${updatedStudent.name})`);
+    }
+  };
+
+  // ----------------------------------------------------
+  // 전국 학교 검색 및 실시간 나이스(NEIS) 급식 연동
+  // ----------------------------------------------------
+  const [selectedMealDate, setSelectedMealDate] = useState(todayIsoStr);
+  const [mealData, setMealData] = useState({ menuItems: [], kcal: '', loading: false, error: null });
+  const [userReactions, setUserReactions] = useState({});
+
+  // 알레르기 번호 매핑
+  const allergyMap = {
+    "1": "난류", "2": "우유", "3": "메밀", "4": "땅콩", "5": "대두",
+    "6": "밀", "7": "고등어", "8": "게", "9": "새우", "10": "돼지고기",
+    "11": "복숭아", "12": "토마토", "13": "아황산류", "14": "호두",
+    "15": "닭고기", "16": "쇠고기", "17": "오징어", "18": "조개류"
+  };
+
+  // 전국 학교 나이스 검색
+  const handleSearchSchool = async (e) => {
+    e.preventDefault();
+    const query = searchQuery.trim();
+    if (!query) return;
+
+    setIsSearchingSchool(true);
+    setSearchSearchResults([]);
+    setSearchError('');
+
+    try {
+      const url = `https://open.neis.go.kr/hub/schoolInfo?Type=json&pIndex=1&pSize=20&SCHUL_NM=${encodeURIComponent(query)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+
+      if (data && data.schoolInfo && data.schoolInfo[1] && data.schoolInfo[1].row) {
+        const list = data.schoolInfo[1].row.map(item => ({
+          name: item.SCHUL_NM,
+          officeCode: item.ATPT_OFCDC_SC_CODE,
+          schoolCode: item.SD_SCHUL_CODE,
+          region: item.LCTN_SC_NM || '지역',
+          kind: item.SCHUL_KND_SC_NM || '학교'
+        }));
+        setSearchSearchResults(list);
+      } else {
+        setSearchError('전국 학교 목록에서 검색 결과가 없습니다. 정확한 학교명을 입력해 주세요 (예: 매성중, 역삼중, 부산고).');
+      }
+    } catch (err) {
+      setSearchError('학교 검색 중 네트워크 연결 오류가 발생했습니다.');
+    } finally {
+      setIsSearchingSchool(false);
+    }
+  };
+
+  // 학교 선택 적용
+  const selectSchool = (sch) => {
+    setStudent(prev => ({
+      ...prev,
+      schoolName: sch.name,
+      officeCode: sch.officeCode,
+      schoolCode: sch.schoolCode,
+      schoolKind: sch.kind
+    }));
+    setSearchQuery('');
+    setSearchSearchResults([]);
+  };
+
+  // 나이스 오픈 API 다중 수신 우회 함수
+  const fetchNeisRealData = async (targetUrl) => {
+    try {
+      const res = await fetch(targetUrl);
+      if (res.ok) {
+        const data = await res.json();
+        return data;
+      }
+    } catch (e) {}
+
+    try {
+      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
+      const res = await fetch(proxyUrl);
+      if (res.ok) {
+        const data = await res.json();
+        return data;
+      }
+    } catch (e) {}
+
+    return null;
+  };
+
+  // 급식 식단 수신
+  const loadMealData = async () => {
+    if (!student.officeCode || !student.schoolCode) return;
+
+    setMealData({ menuItems: [], kcal: '', loading: true, error: null });
+    const yyyymmdd = selectedMealDate.replace(/-/g, '');
+
+    const neisUrl = `https://open.neis.go.kr/hub/mealServiceDietInfo?Type=json&pIndex=1&pSize=5&ATPT_OFCDC_SC_CODE=${student.officeCode}&SD_SCHUL_CODE=${student.schoolCode}&MLSV_YMD=${yyyymmdd}`;
+    
+    const data = await fetchNeisRealData(neisUrl);
+
+    if (data && data.mealServiceDietInfo && data.mealServiceDietInfo[1] && data.mealServiceDietInfo[1].row) {
+      const mealRow = data.mealServiceDietInfo[1].row[0];
+      const rawDDISH = mealRow.DDISH_NM || '';
+
+      const items = rawDDISH.split('<br/>').map(itemStr => {
+        const cleanName = itemStr.replace(/\([0-9\.]+\)/g, '').trim();
+        const match = itemStr.match(/\(([0-9\.]+)\)/);
+        const allergyNums = match ? match[1].split('.') : [];
+
+        return { name: cleanName, allergies: allergyNums };
+      }).filter(i => i.name.length > 0);
+
+      setMealData({
+        menuItems: items,
+        kcal: mealRow.CAL_INFO || '정보 없음',
+        loading: false,
+        error: null
+      });
+    } else {
+      setMealData({
+        menuItems: [],
+        kcal: '',
+        loading: false,
+        error: `선택하신 날짜(${selectedMealDate})에 교육청 나이스(NEIS)에 등록된 ${student.schoolName} 급식 식단이 없습니다. (주말/휴일/방학 등)`
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (currentView === 'meal') {
+      loadMealData();
+    }
+  }, [student.schoolCode, selectedMealDate, currentView]);
+
+  // 날짜 변경 도우미
+  const changeDateOffset = (offset) => {
+    const cur = new Date(selectedMealDate);
+    cur.setDate(cur.getDate() + offset);
+    setSelectedMealDate(formatDateString(cur));
+  };
+
+  // 급식 공감 토글
+  const toggleReaction = (type) => {
+    const key = `${student.schoolCode}_${selectedMealDate}`;
+    setUserReactions(prev => {
+      const current = prev[key] || { like: false, dislike: false };
+      if (type === 'like') {
+        return { ...prev, [key]: { like: !current.like, dislike: false } };
+      } else {
+        return { ...prev, [key]: { like: false, dislike: !current.dislike } };
+      }
+    });
+  };
+
+  // ----------------------------------------------------
+  // 오늘의 운세 뽑기 (하루 1회 제한 / 자정 12시 초기화)
+  // ----------------------------------------------------
+  const [fortuneResult, setFortuneResult] = useState(null);
+  const [isOpeningCookie, setIsOpeningCookie] = useState(false);
+  const [lastFortuneDate, setLastFortuneDate] = useState('');
+
+  const fortunesList = [
+    { 
+      title: '대길 (大吉) 🌟', 
+      text: '오늘 예상치 못한 기분 좋은 일이 찾아옵니다! 망설이던 일이 있다면 자신감 있게 시작해보세요.', 
+      luckCategory: '인간관계', 
+      luckColor: '민트색 💚', 
+      luckFood: '달콤한 디저트 🍰',
+      luckAction: '좋아하는 노래 듣기', 
+      score: 98,
+      type: 'good'
+    },
+    { 
+      title: '중길 (中吉) 🍀', 
+      text: '주변 사람들과의 대화 속에서 뜻밖의 큰 기쁨을 찾게 되는 따뜻한 하루입니다.', 
+      luckCategory: '기분전환', 
+      luckColor: '하늘색 💙', 
+      luckFood: '시원한 과일 음료 🍹',
+      luckAction: '창밖 풍경 가만히 바라보기', 
+      score: 85,
+      type: 'good'
+    },
+    { 
+      title: '소길 (小吉) ✨', 
+      text: '소소한 친절과 배려가 나에게 커다란 미소와 행운으로 되돌아오는 날입니다.', 
+      luckCategory: '행운의 타이밍', 
+      luckColor: '레몬 노란색 💛', 
+      luckFood: '바삭한 고소한 스낵 🥨',
+      luckAction: '가벼운 스트레칭하기', 
+      score: 78,
+      type: 'good'
+    },
+    { 
+      title: '평온 (平溫) ☕', 
+      text: '복잡한 생각 없이 마음을 조용히 정돈하고 평화롭게 쉬어가기 딱 좋은 날입니다.', 
+      luckCategory: '휴식과 정돈', 
+      luckColor: '은은한 연보라색 💜', 
+      luckFood: '따뜻한 차 한 잔 🍵',
+      luckAction: '감정 일기 한 줄 쓰기', 
+      score: 72,
+      type: 'neutral'
+    },
+    { 
+      title: '주의 (注意) ⚡', 
+      text: '건망증이 발동하기 쉬운 날이에요! 소중한 물건이나 챙겨야 할 소지품이 없는지 가방을 두 번 확인하세요.', 
+      luckCategory: '건망증 주의', 
+      luckColor: '차분한 차콜색 🖤', 
+      luckFood: '따뜻한 우유 한 잔 🥛',
+      luckAction: '소지품과 가방 점검하기', 
+      score: 52,
+      type: 'bad'
+    },
+    { 
+      title: '소흉 (小凶) 🌧', 
+      text: '사소한 일에 괜히 서운해지거나 의욕이 떨어질 수 있어요. 무리하지 말고 오늘은 조용히 나만의 시간을 가지세요.', 
+      luckCategory: '감정 조절', 
+      luckColor: '딥 블루색 💙', 
+      luckFood: '달달한 초콜릿 🍫',
+      luckAction: '심호흡 3번 크게 하기', 
+      score: 41,
+      type: 'bad'
+    }
+  ];
+
+  const hasDrawnToday = lastFortuneDate === todayIsoStr;
+
+  const drawFortune = async () => {
+    if (hasDrawnToday) return;
+
+    setIsOpeningCookie(true);
+    setFortuneResult(null);
+
+    setTimeout(async () => {
+      const randomIdx = Math.floor(Math.random() * fortunesList.length);
+      setFortuneResult(fortunesList[randomIdx]);
+      setIsOpeningCookie(false);
+      setLastFortuneDate(todayIsoStr);
+
+      // 클라우드 저장
+      if (user) {
+        try {
+          const userDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', accountKey);
+          await setDoc(userDocRef, { lastFortuneDate: todayIsoStr }, { merge: true });
+        } catch (e) {
+          console.error("Save fortune date error:", e);
+        }
+      }
+    }, 800);
+  };
+
+  // ----------------------------------------------------
+  // 분실물 센터 (사진 추가 및 자동 삭제 기능)
+  // ----------------------------------------------------
+  const [lostItems, setLostItems] = useState([]);
+  const [isLostModalOpen, setIsLostModalOpen] = useState(false);
+  const [lostTitle, setLostTitle] = useState('');
+  const [lostCategory, setLostCategory] = useState('필기도구');
+  const [lostLocation, setLostLocation] = useState('');
+  const [lostImage, setLostImage] = useState('');
+
+  // 이미지 파일 읽기
+  const handleImageChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        setLostImage(reader.result);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  // 분실물 등록
+  const handleAddLostItem = (e) => {
+    e.preventDefault();
+    if (!lostTitle || !lostLocation) return;
+
+    const defaultImg = 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=400&auto=format&fit=crop&q=60';
+
+    const newItem = {
+      id: Date.now(),
+      title: lostTitle,
+      category: lostCategory,
+      location: lostLocation,
+      date: new Date().toISOString().slice(0, 10),
+      status: '주인 찾는 중',
+      image: lostImage || defaultImg,
+      finder: `${student.name}`
+    };
+
+    setLostItems([newItem, ...lostItems]);
+    setLostTitle('');
+    setLostLocation('');
+    setLostImage('');
+    setIsLostModalOpen(false);
+  };
+
+  // 주인을 찾았을 때 자동으로 게시글 삭제
+  const handleFoundAndDelete = (itemId) => {
+    setLostItems(lostItems.filter(i => i.id !== itemId));
+    alert("🎉 주인을 찾아 분실물 게시글이 자동으로 삭제되었습니다!");
+  };
+
+  // ----------------------------------------------------
+  // 익명 학교 건의소 & 댓글 기능 & 해결 완료 시 자동 삭제
+  // ----------------------------------------------------
+  const [voices, setVoices] = useState([
+    {
+      id: '1',
+      title: '도서관 에어컨 적정 온도 유지를 부탁드립니다.',
+      content: '공부할 때 너무 추워요. 온도 조절 부탁드립니다.',
+      likes: 12,
+      date: '2026-07-27',
+      isLiked: false,
+      status: '접수 완료',
+      comments: [
+        { id: 'c1', text: '공감합니다! 도서관 가디건 필수예요 🥶', date: '2026-07-27 14:20' }
+      ]
+    }
+  ]);
+
+  const [newVoiceTitle, setNewVoiceTitle] = useState('');
+  const [newVoiceContent, setNewVoiceContent] = useState('');
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
+
+  // 댓글 작성 입력 상태 (voiceId -> commentText)
+  const [commentInputs, setCommentInput] = useState({});
+
+  const toggleLikeVoice = (id) => {
+    setVoices(voices.map(v => {
+      if (v.id === id) {
+        const isLiked = !v.isLiked;
+        return { ...v, isLiked, likes: isLiked ? v.likes + 1 : v.likes - 1 };
+      }
+      return v;
+    }));
+  };
+
+  // 댓글 입력 등록
+  const handleAddComment = async (voiceId) => {
+    const commentText = (commentInputs[voiceId] || '').trim();
+    if (!commentText) return;
+
+    const newComment = {
+      id: String(Date.now()),
+      text: commentText,
+      date: new Date().toISOString().replace('T', ' ').substring(0, 16)
+    };
+
+    const updatedVoices = voices.map(v => {
+      if (v.id === voiceId) {
+        const existingComments = v.comments || [];
+        return { ...v, comments: [...existingComments, newComment] };
+      }
+      return v;
+    });
+
+    setVoices(updatedVoices);
+    setCommentInput(prev => ({ ...prev, [voiceId]: '' }));
+
+    // Firestore 클라우드 업데이트
+    if (user) {
+      try {
+        const voiceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'voices', voiceId);
+        const target = updatedVoices.find(v => v.id === voiceId);
+        await setDoc(voiceDocRef, target, { merge: true });
+      } catch (err) {
+        console.error("Comment cloud save error:", err);
+      }
+    }
+  };
+
+  // 선생님 전용: 건의 상태 변경 기능 ('접수 대기' -> '접수 완료' -> '검토 중' -> '해결 진행 중' -> '해결 완료')
+  // ★ 해결 완료가 되면 자동으로 내용이 삭제됨
+  const handleTeacherChangeStatus = async (voiceId, currentStatus) => {
+    if (!student.isTeacher) return;
+
+    const statusOrder = ['접수 대기', '접수 완료', '검토 중', '해결 진행 중', '해결 완료'];
+    const nextIdx = (statusOrder.indexOf(currentStatus) + 1) % statusOrder.length;
+    const nextStatus = statusOrder[nextIdx];
+
+    // '해결 완료'가 되는 경우 자동 삭제 처리!
+    if (nextStatus === '해결 완료') {
+      const filtered = voices.filter(v => v.id !== voiceId);
+      setVoices(filtered);
+      alert("✅ 건의가 '해결 완료'되어 게시판에서 자동으로 삭제되었습니다!");
+
+      if (user) {
+        try {
+          const voiceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'voices', voiceId);
+          await deleteDoc(voiceDocRef);
+        } catch (err) {
+          console.error("Firestore voice delete error:", err);
+        }
+      }
+      return;
+    }
+
+    // 그 외 상태 업데이트
+    const updatedVoices = voices.map(v => v.id === voiceId ? { ...v, status: nextStatus } : v);
+    setVoices(updatedVoices);
+
+    if (user) {
+      try {
+        const voiceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'voices', voiceId);
+        const target = updatedVoices.find(v => v.id === voiceId);
+        await setDoc(voiceDocRef, target, { merge: true });
+      } catch (err) {
+        console.error("Firestore voice status update error:", err);
+      }
+    }
+  };
+
+  const handleAddVoice = async (e) => {
+    e.preventDefault();
+    if (!newVoiceTitle || !newVoiceContent) return;
+
+    const newV = {
+      id: String(Date.now()),
+      title: newVoiceTitle,
+      content: newVoiceContent,
+      likes: 1,
+      date: new Date().toISOString().slice(0, 10),
+      isLiked: true,
+      status: '접수 대기',
+      comments: []
+    };
+
+    const updated = [newV, ...voices];
+    setVoices(updated);
+    setNewVoiceTitle('');
+    setNewVoiceContent('');
+    setIsVoiceModalOpen(false);
+
+    if (user) {
+      try {
+        const voiceDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'voices', newV.id);
+        await setDoc(voiceDocRef, newV);
+      } catch (err) {
+        console.error("Cloud voice save error:", err);
+      }
+    }
+  };
+
+  const reactionKey = `${student.schoolCode}_${selectedMealDate}`;
+  const currentReaction = userReactions[reactionKey] || { like: false, dislike: false };
+
+  return (
+    <div className="min-h-screen bg-slate-100 text-slate-800 font-sans flex flex-col">
+      {/* 상단 헤더 */}
+      <header className="bg-indigo-600 text-white sticky top-0 z-40 shadow-md">
+        <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center space-x-3">
+            {currentView !== 'home' && (
+              <button 
+                onClick={() => setCurrentView('home')}
+                className="bg-white/20 p-1.5 rounded-lg hover:bg-white/30 transition-all mr-1"
+                title="메인 홈으로 이동"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+            )}
+            <div className="bg-yellow-400 text-slate-900 px-2 py-1 rounded-lg font-black text-lg">
+              SQ
+            </div>
+            <div>
+              <h1 className="text-base font-bold tracking-tight flex items-center gap-1.5">
+                스마트 캠퍼스 허브
+                {student.isTeacher && (
+                  <span className="text-[10px] bg-amber-400 text-slate-900 font-extrabold px-2 py-0.5 rounded-full flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" /> 선생님 관리자
+                  </span>
+                )}
+              </h1>
+              <p className="text-[11px] text-indigo-200">
+                {student.schoolName} · {student.isTeacher ? '선생님' : `${student.grade}학년 ${student.classNum}반`} {student.name}
+              </p>
+            </div>
+          </div>
+
+          {/* 프로필 설정 버튼 */}
+          <div className="flex items-center space-x-2 text-xs">
+            <button
+              onClick={() => {
+                setEditName(student.name);
+                setEditGrade(student.grade);
+                setEditClassNum(student.classNum);
+                setIsHistoryProfileModalOpen(true);
+              }}
+              className="bg-indigo-700 hover:bg-indigo-800 text-white p-1.5 rounded-lg transition-all flex items-center gap-1 font-bold"
+              title="프로필 및 학년/반 설정"
+            >
+              <Settings className="w-4 h-4" />
+              <span>설정</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* 메인 콘텐츠 */}
+      <main className="flex-1 max-w-4xl w-full mx-auto p-4 space-y-6">
+
+        {/* 1. 메인 홈 화면 */}
+        {currentView === 'home' && (
+          <div className="space-y-6">
+            <div className="bg-gradient-to-r from-indigo-600 to-purple-600 rounded-2xl p-5 text-white shadow-md flex justify-between items-center">
+              <div>
+                <h2 className="text-xl font-bold">
+                  {student.isTeacher ? `${student.name} 선생님 반갑습니다! 👨‍🏫` : `${student.grade}학년 ${student.classNum}반 ${student.name}님 👋`}
+                </h2>
+                <p className="text-xs text-indigo-100 mt-1">
+                  학교 급식 식단과 학생 생활 편의 서비스를 이용해보세요!
+                </p>
+              </div>
+              <button
+                onClick={() => setIsHistoryProfileModalOpen(true)}
+                className="bg-white/20 hover:bg-white/30 text-xs px-3 py-1.5 rounded-full font-bold transition-all flex items-center gap-1 shrink-0"
+              >
+                <User className="w-3.5 h-3.5" /> 프로필 변경
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* 버튼 1: 학교 급식 알리미 */}
+              <button
+                onClick={() => setCurrentView('meal')}
+                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-indigo-400 transition-all text-left group flex flex-col justify-between h-40"
+              >
+                <div className="flex items-start justify-between">
+                  <div className="bg-emerald-100 text-emerald-600 p-3 rounded-2xl group-hover:scale-110 transition-transform">
+                    <Utensils className="w-7 h-7" />
+                  </div>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-600 transition-colors flex items-center gap-1">
+                    학교 급식 알리미 <ChevronRight className="w-5 h-5 text-slate-400" />
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    학교 검색, 나이스 연동 실시간 급식 식단 & 알레르기 정보
+                  </p>
+                </div>
+              </button>
+
+              {/* 버튼 2: 오늘의 운세 뽑기 */}
+              <button
+                onClick={() => setCurrentView('fortune')}
+                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-indigo-400 transition-all text-left group flex flex-col justify-between h-40"
+              >
+                <div className="flex items-start justify-between">
+                  <div className="bg-purple-100 text-purple-600 p-3 rounded-2xl group-hover:scale-110 transition-transform">
+                    <Sparkles className="w-7 h-7" />
+                  </div>
+                  <span className="text-xs font-bold text-purple-600 bg-purple-50 px-2.5 py-1 rounded-full border border-purple-100">
+                    하루 1회 제한
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-600 transition-colors flex items-center gap-1">
+                    오늘의 운세 뽑기 <ChevronRight className="w-5 h-5 text-slate-400" />
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    포춘쿠키를 열고 하루의 총운과 행운의 컬러 확인 (12시 자정 초기화)
+                  </p>
+                </div>
+              </button>
+
+              {/* 버튼 3: 분실물 센터 */}
+              <button
+                onClick={() => setCurrentView('lost')}
+                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-indigo-400 transition-all text-left group flex flex-col justify-between h-40"
+              >
+                <div className="flex items-start justify-between">
+                  <div className="bg-rose-100 text-rose-600 p-3 rounded-2xl group-hover:scale-110 transition-transform">
+                    <Search className="w-7 h-7" />
+                  </div>
+                  <span className="text-xs font-bold text-rose-500 bg-rose-50 px-2.5 py-1 rounded-full border border-rose-100">
+                    분실물 등록
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-600 transition-colors flex items-center gap-1">
+                    분실물 찾기 센터 <ChevronRight className="w-5 h-5 text-slate-400" />
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    잃어버린 필기도구, 옷 사진을 올리고 주인 찾기 (찾으면 자동 삭제)
+                  </p>
+                </div>
+              </button>
+
+              {/* 버튼 4: 익명 학교 건의소 */}
+              <button
+                onClick={() => setCurrentView('voice')}
+                className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:shadow-md hover:border-indigo-400 transition-all text-left group flex flex-col justify-between h-40"
+              >
+                <div className="flex items-start justify-between">
+                  <div className="bg-indigo-100 text-indigo-600 p-3 rounded-2xl group-hover:scale-110 transition-transform">
+                    <MessageSquare className="w-7 h-7" />
+                  </div>
+                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full border ${
+                    student.isTeacher ? 'bg-amber-100 text-amber-800 border-amber-200' : 'bg-indigo-50 text-indigo-600 border-indigo-100'
+                  }`}>
+                    {student.isTeacher ? '선생님 상태 관리자' : '댓글 & 공감'}
+                  </span>
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-600 transition-colors flex items-center gap-1">
+                    익명 학교 건의소 <ChevronRight className="w-5 h-5 text-slate-400" />
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    건의글에 댓글을 달고 소통! (해결 완료 시 자동 삭제)
+                  </p>
+                </div>
+              </button>
+
+            </div>
+          </div>
+        )}
+
+        {/* 2. 서브 페이지: 실시간 급식 알리미 */}
+        {currentView === 'meal' && (
+          <div className="space-y-4">
+            {/* 전국 학교 검색 바 */}
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <School className="w-4 h-4 text-indigo-600" /> 전국 학교 검색
+              </h2>
+              <form onSubmit={handleSearchSchool} className="flex gap-2">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="학교 이름을 검색해 보세요 (예: 매성중, 역삼중, 해운대고)"
+                  className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="submit"
+                  disabled={isSearchingSchool}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center gap-1 shrink-0 disabled:opacity-50"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  {isSearchingSchool ? '검색 중...' : '검색'}
+                </button>
+              </form>
+
+              {searchError && (
+                <p className="text-xs text-amber-600 flex items-center gap-1 font-medium pt-1">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" /> {searchError}
+                </p>
+              )}
+
+              {/* 검색 결과 목록 */}
+              {searchResults.length > 0 && (
+                <div className="p-2 bg-slate-50 rounded-xl border border-slate-200 space-y-1 max-h-56 overflow-y-auto">
+                  <p className="text-[11px] text-slate-400 font-bold px-2 py-1">나이스 학교 검색 결과 ({searchResults.length}건):</p>
+                  {searchResults.map((sch, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => selectSchool(sch)}
+                      className="w-full text-left p-2 rounded-lg hover:bg-indigo-50 hover:text-indigo-700 text-xs font-bold flex items-center justify-between transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Building className="w-3.5 h-3.5 text-indigo-500" />
+                        {sch.name} <span className="text-[10px] text-slate-400 font-normal">({sch.region} · {sch.kind})</span>
+                      </span>
+                      <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2.5 py-1 rounded-md font-bold">선택하기</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 실시간 급식 카드 */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div className="flex items-center gap-1.5">
+                  <button onClick={() => changeDateOffset(-1)} className="p-1 text-slate-500 hover:text-indigo-600 transition-colors">
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <h3 className="font-bold text-base text-slate-900 flex items-center gap-1.5">
+                    <Utensils className="w-5 h-5 text-emerald-600" />
+                    [{student.schoolName}] 급식 식단
+                  </h3>
+                  <button onClick={() => changeDateOffset(1)} className="p-1 text-slate-500 hover:text-indigo-600 transition-colors">
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <span className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold px-2.5 py-1 rounded-full">
+                  {mealData.kcal}
+                </span>
+              </div>
+
+              {/* 날짜 직접 선택 & 오늘 식단 버튼 */}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <label className="font-bold text-slate-500">날짜 선택:</label>
+                  <input
+                    type="date"
+                    value={selectedMealDate}
+                    onChange={(e) => setSelectedMealDate(e.target.value)}
+                    className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                  />
+                </div>
+                <button
+                  onClick={() => setSelectedMealDate(todayIsoStr)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    selectedMealDate === todayIsoStr ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  오늘 식단
+                </button>
+              </div>
+
+              {/* 데이터 수신 로딩 및 식단 출력 */}
+              {mealData.loading ? (
+                <div className="p-12 text-center text-xs text-slate-400 space-y-2">
+                  <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600" />
+                  <p>교육청 나이스(NEIS) 서버에서 {student.schoolName} 급식을 가져오는 중입니다...</p>
+                </div>
+              ) : mealData.menuItems.length > 0 ? (
+                <div className="space-y-4">
+                  <ul className="text-xs sm:text-sm text-slate-700 space-y-2 bg-amber-50/50 p-4 rounded-xl border border-amber-100">
+                    {mealData.menuItems.map((item, idx) => (
+                      <li key={idx} className="flex items-center justify-between p-2 bg-white/90 rounded-lg shadow-sm">
+                        <span className="font-bold text-slate-800">{item.name}</span>
+                        {item.allergies && item.allergies.length > 0 && (
+                          <div className="flex gap-1 flex-wrap justify-end">
+                            {item.allergies.map(num => (
+                              <span 
+                                key={num} 
+                                title={`알레르기 정보: ${allergyMap[num] || num}`}
+                                className="text-[10px] bg-amber-200 text-amber-900 font-extrabold px-2 py-0.5 rounded-full cursor-help"
+                              >
+                                {allergyMap[num] || num}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+
+                  {/* 급식 공감 버튼 */}
+                  <div className="flex items-center justify-around bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs font-bold">
+                    <button
+                      onClick={() => toggleReaction('like')}
+                      className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-colors ${
+                        currentReaction.like ? 'bg-rose-500 text-white shadow-sm' : 'bg-white text-slate-600 border'
+                      }`}
+                    >
+                      <ThumbsUp className="w-4 h-4" /> 최고예요
+                    </button>
+                    <button
+                      onClick={() => toggleReaction('dislike')}
+                      className={`flex items-center gap-1.5 px-4 py-2 rounded-lg transition-colors ${
+                        currentReaction.dislike ? 'bg-sky-500 text-white shadow-sm' : 'bg-white text-slate-600 border'
+                      }`}
+                    >
+                      <ThumbsDown className="w-4 h-4" /> 아쉬워요
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-100 space-y-2">
+                  <AlertCircle className="w-6 h-6 text-amber-500 mx-auto" />
+                  <p className="font-bold text-slate-700">{mealData.error}</p>
+                  <p className="text-[11px] text-slate-400">
+                    학교 사정으로 식단이 미등록된 날이거나 주말/휴일일 수 있습니다. 상단에서 다른 학교를 검색해보세요!
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3. 서브 페이지: 오늘의 운세 뽑기 (1일 1회 제한 및 자정 초기화) */}
+        {currentView === 'fortune' && (
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm text-center space-y-6">
+            <div>
+              <span className="bg-purple-100 text-purple-700 text-xs font-bold px-3 py-1 rounded-full">
+                포춘 쿠키 🥠 (하루 1회 가능)
+              </span>
+              <h2 className="text-lg font-bold text-slate-900 mt-2">오늘의 행운 일상 운세</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                매일 오전 12시(자정)에 기회가 초기화됩니다!
+              </p>
+            </div>
+
+            <div className="p-8 bg-purple-50/50 rounded-2xl border border-purple-100 flex flex-col items-center justify-center space-y-4">
+              <div 
+                onClick={drawFortune}
+                className={`text-6xl select-none ${
+                  hasDrawnToday 
+                    ? 'opacity-40 cursor-not-allowed' 
+                    : isOpeningCookie 
+                    ? 'animate-spin cursor-wait' 
+                    : 'animate-bounce cursor-pointer hover:scale-125 transition-transform'
+                }`}
+              >
+                🥠
+              </div>
+
+              <button
+                onClick={drawFortune}
+                disabled={isOpeningCookie || hasDrawnToday}
+                className={`text-xs font-bold px-5 py-2.5 rounded-xl shadow-sm transition-all flex items-center gap-1.5 ${
+                  hasDrawnToday 
+                    ? 'bg-slate-300 text-slate-600 cursor-not-allowed' 
+                    : 'bg-purple-600 hover:bg-purple-700 text-white'
+                }`}
+              >
+                <Sparkles className="w-4 h-4 text-yellow-300" />
+                {hasDrawnToday 
+                  ? '오늘의 운세를 이미 확인하셨습니다 (내일 자정 초기화)' 
+                  : isOpeningCookie 
+                  ? '포춘쿠키 여는 중...' 
+                  : '오늘의 포춘쿠키 열기'}
+              </button>
+            </div>
+
+            {fortuneResult && (
+              <div className={`p-5 rounded-2xl text-white text-left space-y-3 shadow-md transition-all ${
+                fortuneResult.type === 'bad' 
+                  ? 'bg-gradient-to-br from-slate-700 to-indigo-900' 
+                  : fortuneResult.type === 'neutral'
+                  ? 'bg-gradient-to-br from-indigo-500 to-purple-600'
+                  : 'bg-gradient-to-br from-purple-500 to-indigo-600'
+              }`}>
+                <div className="flex items-center justify-between border-b border-white/20 pb-2">
+                  <h3 className="font-extrabold text-base flex items-center gap-1.5">
+                    {fortuneResult.type === 'bad' && <AlertTriangle className="w-5 h-5 text-amber-300" />}
+                    <span>{fortuneResult.title}</span>
+                  </h3>
+                  <span className={`text-xs font-black px-2.5 py-0.5 rounded-full ${
+                    fortuneResult.type === 'bad' ? 'bg-amber-400 text-slate-900' : 'bg-yellow-400 text-slate-900'
+                  }`}>
+                    오늘의 행운지수: {fortuneResult.score}점
+                  </span>
+                </div>
+
+                <p className="text-xs sm:text-sm text-purple-100 leading-relaxed font-medium">
+                  "{fortuneResult.text}"
+                </p>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 text-center text-xs font-bold text-slate-900">
+                  <div className="bg-white/90 p-2 rounded-xl">
+                    <p className="text-[10px] text-slate-500 font-normal">운세 키워드</p>
+                    <p className="mt-0.5">{fortuneResult.luckCategory}</p>
+                  </div>
+                  <div className="bg-white/90 p-2 rounded-xl">
+                    <p className="text-[10px] text-slate-500 font-normal">행운의 컬러</p>
+                    <p className="mt-0.5">{fortuneResult.luckColor}</p>
+                  </div>
+                  <div className="bg-white/90 p-2 rounded-xl">
+                    <p className="text-[10px] text-slate-500 font-normal">추천 음식</p>
+                    <p className="mt-0.5">{fortuneResult.luckFood}</p>
+                  </div>
+                  <div className="bg-white/90 p-2 rounded-xl">
+                    <p className="text-[10px] text-slate-500 font-normal">추천 행동</p>
+                    <p className="mt-0.5">{fortuneResult.luckAction}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 4. 서브 페이지: 분실물 센터 (직접 사진 첨부 & 찾아낸 게시글 자동 삭제) */}
+        {currentView === 'lost' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Search className="w-5 h-5 text-rose-500" /> 분실물 센터
+                </h2>
+                <p className="text-xs text-slate-500">사진을 올리고 주인을 찾아주세요! 주인을 찾으면 자동으로 글이 삭제됩니다.</p>
+              </div>
+              <button
+                onClick={() => {
+                  setLostImage('');
+                  setIsLostModalOpen(true);
+                }}
+                className="bg-indigo-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-sm hover:bg-indigo-700 flex items-center gap-1"
+              >
+                <Camera className="w-4 h-4" /> 분실물 등록
+              </button>
+            </div>
+
+            {lostItems.length === 0 ? (
+              <div className="bg-white p-12 text-center text-xs text-slate-400 rounded-2xl border border-slate-200 space-y-2">
+                <Search className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="font-bold text-slate-600 text-sm">등록된 분실물이 없습니다.</p>
+                <p className="text-slate-400 text-xs">학교에서 잃어버리거나 주운 물건이 있다면 우측 상단 '분실물 등록' 버튼을 눌러 직접 사진을 찍어 등록해보세요!</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {lostItems.map(item => (
+                  <div key={item.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm p-4 space-y-3">
+                    <div className="relative w-full h-40 bg-slate-100 rounded-xl overflow-hidden flex items-center justify-center">
+                      <img src={item.image} alt={item.title} className="w-full h-full object-cover" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded">{item.category}</span>
+                      <h3 className="font-bold text-sm text-slate-900 mt-1">{item.title}</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">📍 장소: {item.location}</p>
+                    </div>
+                    {/* 클릭 시 자동 게시글 삭제 */}
+                    <button
+                      onClick={() => handleFoundAndDelete(item.id)}
+                      className="w-full text-xs font-bold py-2 rounded-xl border bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 transition-colors flex items-center justify-center gap-1"
+                    >
+                      <CheckCircle2 className="w-4 h-4" /> 주인을 찾았어요! (게시글 자동 삭제)
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5. 서브 페이지: 익명 학교 건의소 (댓글 작성 & 해결 완료 시 자동 삭제) */}
+        {currentView === 'voice' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <MessageSquare className="w-5 h-5 text-indigo-600" /> 익명 학교 건의소
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {student.isTeacher 
+                    ? '👨‍🏫 [선생님 모드] 건의 상태를 클릭해 변경하세요. 해결 완료 시 글이 자동 삭제됩니다.' 
+                    : '건의글에 익명 댓글을 달고 함께 소통하세요! (해결 완료 시 자동 삭제)'}
+                </p>
+              </div>
+              <button
+                onClick={() => setIsVoiceModalOpen(true)}
+                className="bg-indigo-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-sm hover:bg-indigo-700"
+              >
+                + 익명 건의 작성
+              </button>
+            </div>
+
+            {voices.length === 0 ? (
+              <div className="bg-white p-12 text-center text-xs text-slate-400 rounded-2xl border border-slate-200">
+                등록된 건의사항이 없습니다. 첫 익명 건의를 작성해보세요!
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {voices.map(v => {
+                  let badgeStyle = "bg-slate-100 text-slate-600 border-slate-200";
+                  if (v.status === '접수 완료') badgeStyle = "bg-blue-50 text-blue-700 border-blue-200";
+                  if (v.status === '검토 중') badgeStyle = "bg-amber-50 text-amber-700 border-amber-200";
+                  if (v.status === '해결 진행 중') badgeStyle = "bg-purple-50 text-purple-700 border-purple-200";
+
+                  return (
+                    <div key={v.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                      <div className="flex items-center justify-between">
+                        {/* 건의 처리 상태 태그 (선생님 클릭 시 변경, 해결 완료시 자동 삭제) */}
+                        <button
+                          onClick={() => handleTeacherChangeStatus(v.id, v.status)}
+                          disabled={!student.isTeacher}
+                          className={`text-[11px] px-2.5 py-1 rounded-lg border flex items-center gap-1 transition-all ${badgeStyle} ${
+                            student.isTeacher ? 'hover:scale-105 cursor-pointer ring-2 ring-amber-400' : 'cursor-default'
+                          }`}
+                          title={student.isTeacher ? "클릭하여 처리 상태 변경 (해결 완료시 삭제)" : "현재 건의 처리 상태"}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>{v.status}</span>
+                          {student.isTeacher && <Edit3 className="w-3 h-3 ml-1 text-amber-600" />}
+                        </button>
+                        <span className="text-[11px] text-slate-400">{v.date}</span>
+                      </div>
+
+                      <h3 className="font-bold text-sm text-slate-900">{v.title}</h3>
+                      <p className="text-xs text-slate-600 leading-relaxed">{v.content}</p>
+
+                      <div className="pt-2 flex items-center justify-between border-t text-xs">
+                        <span className="text-slate-400">익명 학생 작성</span>
+                        <button
+                          onClick={() => toggleLikeVoice(v.id)}
+                          className={`flex items-center space-x-1 px-3 py-1 rounded-xl font-bold ${
+                            v.isLiked ? 'bg-rose-500 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span>공감해요 ({v.likes})</span>
+                        </button>
+                      </div>
+
+                      {/* 댓글 기능 섹션 */}
+                      <div className="pt-2 border-t border-slate-100 space-y-2">
+                        <p className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
+                          <MessageSquare className="w-3.5 h-3.5 text-indigo-500" />
+                          익명 댓글 ({v.comments ? v.comments.length : 0})
+                        </p>
+
+                        {/* 기존 댓글 목록 */}
+                        {v.comments && v.comments.length > 0 && (
+                          <div className="space-y-1.5 pl-2 border-l-2 border-indigo-100">
+                            {v.comments.map(c => (
+                              <div key={c.id} className="bg-slate-50 p-2 rounded-lg text-xs space-y-0.5">
+                                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                                  <span className="font-bold text-indigo-600">익명 학생</span>
+                                  <span>{c.date}</span>
+                                </div>
+                                <p className="text-slate-700 font-medium">{c.text}</p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* 댓글 작성 폼 */}
+                        <div className="flex gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={commentInputs[v.id] || ''}
+                            onChange={(e) => setCommentInput({ ...commentInputs, [v.id]: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleAddComment(v.id);
+                            }}
+                            placeholder="익명 댓글을 입력하세요..."
+                            className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                          <button
+                            onClick={() => handleAddComment(v.id)}
+                            className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3 py-1.5 rounded-xl transition-colors flex items-center gap-1 shrink-0"
+                          >
+                            <Send className="w-3 h-3" /> 등록
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+      </main>
+
+      {/* 모달 1: 사용자 프로필 & 학년/반 설정 모달 */}
+      {isProfileModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border space-y-4">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                <Settings className="w-5 h-5 text-indigo-600" />
+                사용자 정보 & 계정 설정
+              </h3>
+              <button 
+                onClick={() => setIsHistoryProfileModalOpen(false)}
+                className="text-xs font-bold text-slate-400 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">이름</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full bg-slate-50 border p-2.5 rounded-xl font-bold"
+                  placeholder="이름 입력"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">학년</label>
+                  <select
+                    value={editGrade}
+                    onChange={(e) => setEditGrade(e.target.value)}
+                    className="w-full bg-slate-50 border p-2.5 rounded-xl font-bold"
+                  >
+                    <option value="1">1학년</option>
+                    <option value="2">2학년</option>
+                    <option value="3">3학년</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    반 <span className="text-[10px] text-amber-600">(선생님은 99 입력)</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editClassNum}
+                    onChange={(e) => setEditClassNum(e.target.value)}
+                    className="w-full bg-slate-50 border p-2.5 rounded-xl font-bold"
+                    placeholder="예: 3 (선생님은 99)"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button 
+                  type="button" 
+                  onClick={() => setIsHistoryProfileModalOpen(false)} 
+                  className="flex-1 bg-slate-100 text-slate-600 py-2.5 rounded-xl font-bold"
+                >
+                  취소
+                </button>
+                <button 
+                  type="submit" 
+                  className="flex-1 bg-indigo-600 text-white py-2.5 rounded-xl font-bold shadow-sm"
+                >
+                  저장
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 모달 2: 분실물 등록 모달 (직접 사진 파일 업로드 지원) */}
+      {isLostModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border space-y-4">
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                <Camera className="w-5 h-5 text-indigo-600" /> 분실물 등록
+              </h3>
+              <button 
+                onClick={() => setIsLostModalOpen(false)}
+                className="text-xs font-bold text-slate-400 hover:text-slate-600"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleAddLostItem} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">카테고리</label>
+                <select
+                  value={lostCategory}
+                  onChange={(e) => setLostCategory(e.target.value)}
+                  className="w-full bg-slate-50 border p-2.5 rounded-xl font-bold"
+                >
+                  <option value="필기도구">필기도구 / 학용품</option>
+                  <option value="전자기기">전자기기 (이어폰, 스마트폰)</option>
+                  <option value="의류/체육복">의류 / 체육복</option>
+                  <option value="기타">기타 소지품</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">물건 이름</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="예: 파란색 무선 이어폰 케이스"
+                  value={lostTitle}
+                  onChange={(e) => setLostTitle(e.target.value)}
+                  className="w-full bg-slate-50 border p-2.5 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">습득 / 분실 장소</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="예: 3층 과학실 앞 복도"
+                  value={lostLocation}
+                  onChange={(e) => setLostLocation(e.target.value)}
+                  className="w-full bg-slate-50 border p-2.5 rounded-xl"
+                />
+              </div>
+
+              {/* 사진 파일 직접 추가/업로드 필드 */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                  <ImageIcon className="w-4 h-4 text-indigo-600" /> 사진 첨부 (선택)
+                </label>
+                <label className="border-2 border-dashed border-slate-200 hover:border-indigo-400 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer bg-slate-50 hover:bg-indigo-50/50 transition-colors">
+                  <Upload className="w-5 h-5 text-indigo-500 mb-1" />
+                  <span className="text-slate-600 font-bold">클릭하여 사진 파일 선택</span>
+                  <span className="text-[10px] text-slate-400">카메라로 찍거나 갤러리 사진 업로드</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageChange}
+                    className="hidden"
+                  />
+                </label>
+
+                {/* 첨부 이미지 프리뷰 미리보기 */}
+                {lostImage && (
+                  <div className="mt-2 relative w-full h-32 rounded-xl overflow-hidden border">
+                    <img src={lostImage} alt="업로드 이미지 미리보기" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={() => setLostImage('')}
+                      className="absolute top-1 right-1 bg-slate-900/70 text-white text-[10px] font-bold px-2 py-0.5 rounded-md"
+                    >
+                      지우기
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button type="button" onClick={() => setIsLostModalOpen(false)} className="flex-1 bg-slate-100 py-2.5 rounded-xl font-bold">취소</button>
+                <button type="submit" className="flex-1 bg-indigo-600 text-white py-2.5 rounded-xl font-bold">등록하기</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 모달 3: 익명 건의 등록 모달 */}
+      {isVoiceModalOpen && (
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border space-y-3">
+            <h3 className="text-base font-bold text-slate-900">익명 건의 작성</h3>
+            <form onSubmit={handleAddVoice} className="space-y-3 text-xs">
+              <input
+                type="text"
+                required
+                placeholder="제목"
+                value={newVoiceTitle}
+                onChange={(e) => setNewVoiceTitle(e.target.value)}
+                className="w-full bg-slate-50 border p-2.5 rounded-xl"
+              />
+              <textarea
+                rows={3}
+                required
+                placeholder="개선 제안 내용"
+                value={newVoiceContent}
+                onChange={(e) => setNewVoiceContent(e.target.value)}
+                className="w-full bg-slate-50 border p-2.5 rounded-xl"
+              />
+              <div className="flex gap-2 pt-2">
+                <button type="button" onClick={() => setIsVoiceModalOpen(false)} className="flex-1 bg-slate-100 py-2.5 rounded-xl font-bold">취소</button>
+                <button type="submit" className="flex-1 bg-indigo-600 text-white py-2.5 rounded-xl font-bold">등록하기</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 푸터 */}
+      <footer className="bg-white border-t py-3 text-center text-[11px] text-slate-400">
+        <p>© 2026 스마트 캠퍼스 허브 · 나이스(NEIS) 공식 실시간 급식 알리미 서비스</p>
+      </footer>
+    </div>
+  );
+}
